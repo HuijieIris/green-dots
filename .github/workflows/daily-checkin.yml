@@ -1,0 +1,47 @@
+name: Daily green-dots check-in
+
+on:
+  schedule:
+    - cron: '17 0 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: green-dots-checkin
+  cancel-in-progress: false
+
+jobs:
+  checkin:
+    if: github.repository == 'HuijieIris/green-dots' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Update daily check-in
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          today="$(TZ=Asia/Shanghai date +%F)"
+          file="$(gh api "repos/$GITHUB_REPOSITORY/contents/checkin.txt?ref=main")"
+          sha="$(jq -er '.sha' <<< "$file")"
+          record="$(jq -er '.content' <<< "$file" | base64 -d)"
+          previous="$(awk -F ': ' '$1 == "date" {print $2}' <<< "$record")"
+          count="$(awk -F ': ' '$1 == "count" {print $2}' <<< "$record")"
+          if [[ ! "$previous" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ || ! "$count" =~ ^(0|[1-9][0-9]*)$ ]]; then
+            echo "Unexpected check-in format; stopping."
+            exit 1
+          fi
+          if [[ "$previous" == "$today" ]]; then
+            echo "Already checked in today."
+            exit 0
+          fi
+          if [[ "$previous" > "$today" ]]; then
+            echo "Record is dated in the future; stopping."
+            exit 1
+          fi
+          content="$(printf 'date: %s\ncount: %s\n' "$today" "$((count + 1))" | base64 -w0)"
+          jq -n --arg content "$content" --arg sha "$sha" --arg message "automated check-in $today"             '{message:$message,content:$content,sha:$sha,branch:"main",author:{name:"HuijieIris",email:"244530649+HuijieIris@users.noreply.github.com"}}' |
+            gh api --method PUT "repos/$GITHUB_REPOSITORY/contents/checkin.txt" --input - --jq '.commit.html_url'
